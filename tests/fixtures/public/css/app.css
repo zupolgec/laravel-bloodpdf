@@ -1,0 +1,3 @@
+@import "more.css";
+@import url(more.css) screen;
+.a { background: url(../img/dot.png?v=2) }

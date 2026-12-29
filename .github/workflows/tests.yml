@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        php: ['8.2', '8.3', '8.4', '8.5']
+        laravel: ['12.*', '13.*']
+        exclude:
+          - { php: '8.2', laravel: '13.*' }
+        include:
+          - { os: ubuntu-24.04-arm, php: '8.4', laravel: '12.*' }
+          - { os: macos-latest, php: '8.4', laravel: '12.*' }
+    name: PHP ${{ matrix.php }}, Laravel ${{ matrix.laravel }}, ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
+        if: runner.os == 'Linux'
+      - run: brew install poppler
+        if: runner.os == 'macOS'
+      - run: composer require --dev --no-update "laravel/framework:${{ matrix.laravel }}"
+      - run: composer update --no-interaction --prefer-dist
+      - run: vendor/bin/pest

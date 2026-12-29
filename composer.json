@@ -1,0 +1,31 @@
+{
+    "name": "zupolgec/laravel-bloodpdf",
+    "description": "BloodPDF driver for Spatie Laravel PDF: fast PDFs from Blade, without Node.js or Chrome.",
+    "keywords": ["laravel", "pdf", "bloodpdf", "laravel-pdf", "html-to-pdf"],
+    "license": "MIT",
+    "homepage": "https://github.com/zupolgec/laravel-bloodpdf",
+    "authors": [{ "name": "Mattia Trapani" }],
+    "require": {
+        "php": "^8.2",
+        "ext-fileinfo": "*",
+        "ext-phar": "*",
+        "ext-zlib": "*",
+        "illuminate/console": "^12.0|^13.0",
+        "illuminate/http": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "spatie/laravel-pdf": "^2.14",
+        "symfony/process": "^7.0|^8.0"
+    },
+    "require-dev": {
+        "guzzlehttp/guzzle": "^7.8",
+        "laravel/pint": "^1.18",
+        "orchestra/testbench": "^10.0|^11.0",
+        "pestphp/pest": "^3.0|^4.0"
+    },
+    "autoload": { "psr-4": { "Zupolgec\\BloodPdf\\": "src/" } },
+    "autoload-dev": { "psr-4": { "Zupolgec\\BloodPdf\\Tests\\": "tests/" } },
+    "extra": { "laravel": { "providers": ["Zupolgec\\BloodPdf\\BloodPdfServiceProvider"] } },
+    "scripts": { "test": "pest", "format": "pint" },
+    "config": { "allow-plugins": { "pestphp/pest-plugin": true }, "sort-packages": true },
+    "minimum-stability": "stable"
+}
