@@ -4,13 +4,16 @@ namespace Zupolgec\BloodPdf;
 
 use finfo;
 use GuzzleHttp\Psr7\Exception\MalformedUriException;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Psr\Http\Message\StreamInterface;
 use Throwable;
 use Zupolgec\BloodPdf\Exceptions\BloodPdfException;
 
@@ -23,13 +26,29 @@ class AssetInliner
     /** Comments, scripts, style blocks, then any other opening tag. */
     protected const HTML_PARTS = '~<!--[^-]*+(?:-(?!->)[^-]*+)*+-->|<script\b[^<]*+(?:<(?!/script)[^<]*+)*+</script\s*>|(?<open><style\b[^>]*+>)(?<css>[^<]*+(?:<(?!/style)[^<]*+)*+)(?<close></style\s*>)|<[a-z](?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+>~is';
 
+    /** Reads whole attributes in order, so a value that looks like an attribute is never taken for one. */
+    protected const ATTRIBUTES = '~(?<=[\s"\'/])(?<name>[^\s"\'>/=]++)\s*=\s*(?<value>"[^"]*+"|\'[^\']*+\'|[^\s>"\']++)~';
+
     protected const MAX_IMPORT_DEPTH = 5;
+
+    /** Even tiny assets count this much, so their number is limited too. */
+    protected const MIN_ASSET_SIZE = 1024;
+
+    protected const TOO_LARGE = 'the assets of the document exceed bloodpdf.max_assets_size';
 
     /** @var array<string, string|null> Contents already read, null when unavailable. */
     protected array $contents = [];
 
     /** @var array<string, string> Why an asset is unavailable. */
     protected array $failures = [];
+
+    /** Bytes added to the document so far. */
+    protected int $embedded = 0;
+
+    /** Bytes downloaded so far. */
+    protected int $downloaded = 0;
+
+    protected bool $limitReported = false;
 
     public function inline(string $html): string
     {
@@ -83,9 +102,15 @@ class AssetInliner
         return '<style'.($media ? ' media="'.e($media).'"' : '').'>'.$css.'</style>';
     }
 
-    protected function stylesheet(string $url, string $base, int $depth = 0): ?string
+    /** @param array<string> $parents The stylesheets that led to this one. */
+    protected function stylesheet(string $url, string $base, array $parents = []): ?string
     {
         $url = $this->resolve($url, $base);
+
+        if (in_array($url, $parents, true) || count($parents) > static::MAX_IMPORT_DEPTH) {
+            return null;
+        }
+
         $css = $this->read($url);
 
         if ($css === null) {
@@ -93,13 +118,15 @@ class AssetInliner
         }
 
         // "</style" can't appear in an HTML style block, not even in a comment.
-        return str_ireplace('</style', '<\/style', $this->inlineCss($css, $url, $depth));
+        return str_ireplace('</style', '<\/style', $this->inlineCss($css, $url, [...$parents, $url]));
     }
 
-    protected function inlineCss(string $css, string $base, int $depth = 0): string
+    /** @param array<string> $parents The stylesheets that led to this one, itself included. */
+    protected function inlineCss(string $css, string $base, array $parents = []): string
     {
-        $css = $this->replace('~@import\s+(?:url\(\s*)?(["\']?)(?<url>[^"\'\s;)]+)\1\s*\)?(?<media>[^;]*);~i', function (array $match) use ($base, $depth): string {
-            $imported = $depth < static::MAX_IMPORT_DEPTH ? $this->stylesheet($match['url'], $base, $depth + 1) : null;
+        $css = $this->replace('~@import\s*(?<url>url\(\s*(?:"[^"]*+"|\'[^\']*+\'|[^"\')\s]++)\s*\)|"[^"]*+"|\'[^\']*+\')(?<media>[^;]*+)(?:;|\z)~i', function (array $match) use ($base, $parents): string {
+            $url = trim(preg_replace('~^url\(\s*|\s*\)$~i', '', $match['url']), '"\'');
+            $imported = $this->stylesheet($url, $base, $parents);
             $media = trim($match['media']);
 
             return $imported !== null && $media !== '' ? "@media {$media} {{$imported}}" : (string) $imported;
@@ -126,8 +153,13 @@ class AssetInliner
      */
     protected function withoutWoff2(string $fontFace): string
     {
-        $woff2 = '~url\(\s*(?:"[^"]*+"|\'[^\']*+\'|[^)]*+)\s*\)\s*format\(\s*["\']?woff2["\']?\s*\)\s*(,?)\s*~i';
-        $others = $this->replace($woff2, fn () => '', $fontFace);
+        $source = '~url\(\s*(?<url>"[^"]*+"|\'[^\']*+\'|[^)]*+)\s*\)(?<format>\s*format\([^)]*+\))?\s*,?\s*~i';
+        $others = $this->replace($source, function (array $match): string {
+            $isWoff2 = stripos($match['format'] ?? '', 'woff2') !== false
+                || preg_match('~\.woff2(?:$|[?#])|^data:[^,]*woff2~i', trim($match['url'], "\"' \n\r\t"));
+
+            return $isWoff2 ? '' : $match[0];
+        }, $fontFace);
 
         if ($others === $fontFace) {
             return $fontFace;
@@ -197,7 +229,9 @@ class AssetInliner
         if (! array_key_exists($url, $this->contents)) {
             $path = $this->localPath($url);
 
-            if ($path !== null) {
+            if ($path !== null && filesize($path) > $this->limit() - $this->embedded) {
+                return $this->overLimit($url);
+            } elseif ($path !== null) {
                 $this->contents[$url] = file_get_contents($path) ?: null;
             } elseif ($this->isAllowed($url)) {
                 $this->download([$url]);
@@ -211,7 +245,35 @@ class AssetInliner
             }
         }
 
+        if ($this->contents[$url] === null) {
+            return null;
+        }
+
+        $size = max(strlen($this->contents[$url]), static::MIN_ASSET_SIZE);
+
+        if ($size > $this->limit() - $this->embedded) {
+            return $this->overLimit($url);
+        }
+
+        $this->embedded += $size;
+
         return $this->contents[$url];
+    }
+
+    protected function limit(): int
+    {
+        return (int) (config('bloodpdf.max_assets_size') * 1024 * 1024);
+    }
+
+    /** Reported once: after the first asset there may be thousands. */
+    protected function overLimit(string $url): null
+    {
+        if (! $this->limitReported) {
+            $this->limitReported = true;
+            $this->report($url, static::TOO_LARGE);
+        }
+
+        return null;
     }
 
     /** The file behind a URL of this application, only if it is in the public folder. */
@@ -232,12 +294,18 @@ class AssetInliner
             $file = str_contains($relative, "\0") ? false : realpath($public.$relative);
 
             // Only what a browser would get as an asset: never the source of a PHP file.
-            if ($file && is_file($file) && str_starts_with($file, $public.DIRECTORY_SEPARATOR) && ! preg_match('~\.(?:php\d?|phtml|phar)$|/\.~i', $file)) {
+            if ($file && is_file($file) && str_starts_with($file, $public.DIRECTORY_SEPARATOR) && static::isPublicAsset(substr($file, strlen($public)))) {
                 return $file;
             }
         }
 
         return null;
+    }
+
+    /** False for PHP sources and for anything inside a hidden folder. Takes a path relative to the public folder. */
+    public static function isPublicAsset(string $path): bool
+    {
+        return ! preg_match('~\.(?:php\d?|phtml|phar)$|[/\\\\]\.~i', $path);
     }
 
     protected function isAllowed(string $url): bool
@@ -274,29 +342,61 @@ class AssetInliner
     protected function download(array $urls): void
     {
         foreach (array_chunk($urls, 10) as $chunk) {
+            if ($this->downloaded >= $this->limit()) {
+                foreach ($chunk as $url) {
+                    $this->contents[$url] = null;
+                    $this->failures[$url] = static::TOO_LARGE;
+                }
+
+                continue;
+            }
+
+            $this->downloaded += count($chunk) * static::MIN_ASSET_SIZE;
+
             // Redirects could lead to hosts that are not allowed.
             $responses = Http::pool(fn (Pool $pool) => array_map(
-                fn (string $url) => $pool->as($url)->withoutRedirecting()->timeout((int) config('bloodpdf.asset_timeout'))->get($url),
+                fn (string $url) => $pool->as($url)->withoutRedirecting()->timeout((int) config('bloodpdf.asset_timeout'))->sink($this->limitedSink($url))->get($url),
                 $chunk,
             ));
 
             foreach ($chunk as $url) {
                 $response = $responses[$url] ?? null;
-                $successful = $response instanceof Response && $response->successful();
+                // An interrupted transfer still gives a response, with only part of the file.
+                $successful = ! isset($this->failures[$url]) && $response instanceof Response && $response->successful();
 
                 $this->contents[$url] = $successful ? ($response->body() ?: null) : null;
 
                 if (! $successful) {
-                    $this->failures[$url] = $response instanceof Throwable ? $response->getMessage() : 'HTTP '.$response?->status();
+                    $this->failures[$url] ??= $response instanceof Throwable ? $response->getMessage() : 'HTTP '.$response?->status();
                 }
             }
         }
 
         foreach ($urls as $url) {
-            if ($this->contents[$url] === null) {
+            if (($this->failures[$url] ?? null) === static::TOO_LARGE) {
+                $this->overLimit($url);
+            } elseif ($this->contents[$url] === null) {
                 $this->report($url, $this->failures[$url] ?? 'the file is empty');
             }
         }
+    }
+
+    /** Refusing to write makes the transfer stop, whatever size the server declares. */
+    protected function limitedSink(string $url): StreamInterface
+    {
+        $stream = Utils::streamFor(Utils::tryFopen('php://temp', 'w+'));
+
+        return FnStream::decorate($stream, ['write' => function (string $chunk) use ($stream, $url): int {
+            $this->downloaded += strlen($chunk);
+
+            if ($this->downloaded > $this->limit()) {
+                $this->failures[$url] = static::TOO_LARGE;
+
+                return 0;
+            }
+
+            return $stream->write($chunk);
+        }]);
     }
 
     protected function resolve(string $url, string $base): string
@@ -310,9 +410,18 @@ class AssetInliner
 
     protected function attribute(string $tag, string $name): ?string
     {
-        return preg_match($this->attributePattern($name), $tag, $match)
-            ? html_entity_decode(substr($match['value'], 0, 1) === '"' || substr($match['value'], 0, 1) === "'" ? substr($match['value'], 1, -1) : $match['value'], ENT_QUOTES | ENT_HTML5)
-            : null;
+        $found = null;
+
+        $this->replace(static::ATTRIBUTES, function (array $match) use ($name, &$found): string {
+            if ($found === null && preg_match("~^{$name}$~i", $match['name'])) {
+                $value = $match['value'];
+                $found = html_entity_decode(in_array($value[0], ['"', "'"], true) ? substr($value, 1, -1) : $value, ENT_QUOTES | ENT_HTML5);
+            }
+
+            return '';
+        }, $tag);
+
+        return $found;
     }
 
     protected function mapAttribute(string $tag, string $name, callable $callback): string
@@ -320,14 +429,21 @@ class AssetInliner
         $value = $this->attribute($tag, $name);
         $mapped = $value === null ? null : $callback($value);
 
-        return $mapped === $value
-            ? $tag
-            : $this->replace($this->attributePattern($name), fn (array $match) => $match['before'].'"'.e($mapped).'"', $tag, 1);
-    }
+        if ($mapped === $value) {
+            return $tag;
+        }
 
-    protected function attributePattern(string $name): string
-    {
-        return '~(?<before>\s'.$name.'\s*=\s*)(?<value>"[^"]*+"|\'[^\']*+\'|[^\s>"\']++)~i';
+        $done = false;
+
+        return $this->replace(static::ATTRIBUTES, function (array $match) use ($name, $mapped, &$done): string {
+            if ($done || ! preg_match("~^{$name}$~i", $match['name'])) {
+                return $match[0];
+            }
+
+            $done = true;
+
+            return $match['name'].'="'.e($mapped).'"';
+        }, $tag);
     }
 
     protected function report(string $url, string $reason): void
@@ -341,9 +457,9 @@ class AssetInliner
         Log::warning($exception->getMessage());
     }
 
-    protected function replace(string $pattern, callable $callback, string $subject, int $limit = -1): string
+    protected function replace(string $pattern, callable $callback, string $subject): string
     {
-        return preg_replace_callback($pattern, $callback, $subject, $limit)
+        return preg_replace_callback($pattern, $callback, $subject)
             ?? throw BloodPdfException::renderFailed('the HTML could not be parsed: '.preg_last_error_msg());
     }
 }

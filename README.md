@@ -25,7 +25,7 @@ composer require zupolgec/laravel-bloodpdf
 php artisan bloodpdf:install
 ```
 
-Run `bloodpdf:install` in every deploy too: it does nothing when the right version is already there. The binary goes in `storage/bloodpdf`, in one folder per version.
+Run `bloodpdf:install` in every deploy too: it does nothing when the right version is already there. The binary goes in `storage/bloodpdf`, in one folder per version and platform.
 
 There are official binaries for Linux with glibc (x86-64 and ARM64), macOS on Apple silicon and Windows (x86-64). On other systems, such as Alpine, build BloodPDF yourself and set `BLOODPDF_BINARY` to its path.
 
@@ -51,6 +51,8 @@ php artisan vendor:publish --tag=bloodpdf-config
 
 Redirects are not followed. When something can't be embedded you get a warning in the log. Set `BLOODPDF_STRICT=true` to get an exception instead.
 
+A document can embed up to 50 MB of assets, including everything it downloads. Change it with `max_assets_size` in the configuration.
+
 Fonts must be available as WOFF, TTF or OTF. BloodPDF can't decode WOFF2 on its own, so add one of those next to it.
 
 ## What it can't do
@@ -71,6 +73,8 @@ BloodPDF is a separate program and receives the HTML you pass to it. Only files 
 composer install
 composer test   # needs Poppler (pdftotext, pdfinfo, pdfimages)
 ```
+
+The tests run on Linux and macOS. Windows is not tested yet.
 
 `php bin/update-runtime.php` moves the package to the latest BloodPDF release. A daily workflow does the same, runs the tests and opens a pull request.
 

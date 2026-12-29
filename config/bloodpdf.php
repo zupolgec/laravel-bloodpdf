@@ -30,6 +30,12 @@ return [
     'asset_timeout' => 15,
 
     /*
+     * Megabytes of assets a single document can embed. An asset used more than
+     * once counts every time. What goes over the limit is left out.
+     */
+    'max_assets_size' => 50,
+
+    /*
      * Throw an exception when an asset can't be embedded, instead of writing
      * a warning to the log and rendering without it.
      */

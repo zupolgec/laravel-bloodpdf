@@ -97,5 +97,9 @@ it('reports what the engine printed when it fails', function () {
     chmod($binary, 0755);
     config(['bloodpdf.binary' => $binary]);
 
-    expect(fn () => content(Pdf::html('<p>Hi</p>')))->toThrow(BloodPdfException::class, 'boom');
+    try {
+        expect(fn () => content(Pdf::html('<p>Hi</p>')))->toThrow(BloodPdfException::class, 'boom');
+    } finally {
+        unlink($binary);
+    }
 });

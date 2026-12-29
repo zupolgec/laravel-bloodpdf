@@ -5,15 +5,22 @@ on:
     - cron: '17 5 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
+# A new binary is not trusted: only the "test" job runs it, without write access.
 jobs:
-  update:
+  check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.runtime.outputs.changed }}
+      version: ${{ steps.runtime.outputs.version }}
+      manifest: ${{ steps.runtime.outputs.manifest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
@@ -25,20 +32,47 @@ jobs:
         id: runtime
         run: |
           echo "version=$(jq -r .version resources/runtime.json)" >> "$GITHUB_OUTPUT"
+          echo "manifest=$(jq -c . resources/runtime.json)" >> "$GITHUB_OUTPUT"
           git diff --quiet && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
-      # Pull requests opened with this token don't start other workflows, so the tests run here.
-      - if: steps.runtime.outputs.changed == 'true'
-        run: |
-          sudo apt-get update && sudo apt-get install -y poppler-utils
-          composer update --no-interaction --prefer-dist
-          vendor/bin/pest
-      - if: steps.runtime.outputs.changed == 'true'
+
+  test:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: printf '%s' "$MANIFEST" | jq --indent 4 . > resources/runtime.json
         env:
+          MANIFEST: ${{ needs.check.outputs.manifest }}
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - run: composer update --no-interaction --prefer-dist
+      - run: vendor/bin/pest
+
+  # Pull requests opened with this token don't start other workflows, that is why the tests run above.
+  pull-request:
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.runtime.outputs.version }}
+          MANIFEST: ${{ needs.check.outputs.manifest }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           branch="bloodpdf-$VERSION"
           if git ls-remote --exit-code origin "refs/heads/$branch"; then exit 0; fi
+          printf '%s' "$MANIFEST" | jq --indent 4 . > resources/runtime.json
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch -c "$branch"

@@ -32,7 +32,7 @@ class Runtime
     {
         $binary = config('bloodpdf.binary') ?: $this->installedBinary();
 
-        if (! is_executable($binary)) {
+        if (! is_file($binary) || ! is_executable($binary)) {
             throw BloodPdfException::notInstalled($binary);
         }
 
@@ -41,12 +41,15 @@ class Runtime
 
     public function isInstalled(): bool
     {
-        return is_executable($this->installedBinary());
+        return is_file($this->installedBinary()) && is_executable($this->installedBinary());
     }
 
+    /** One folder per version and platform, because servers may share the storage folder. */
     public function installedBinary(): string
     {
-        return config('bloodpdf.install_path')."/{$this->version()}/{$this->binaryName()}";
+        $platform = static::platform(PHP_OS_FAMILY, php_uname('m'));
+
+        return config('bloodpdf.install_path')."/{$this->version()}/{$platform}/{$this->binaryName()}";
     }
 
     public function install(): void
@@ -58,7 +61,7 @@ class Runtime
         $target = dirname($this->installedBinary());
         $staging = config('bloodpdf.install_path').'/.install-'.bin2hex(random_bytes(6));
 
-        File::ensureDirectoryExists($staging);
+        static::ensureDirectory($staging);
 
         try {
             File::put("{$staging}/{$asset['file']}", $archive);
@@ -66,10 +69,22 @@ class Runtime
             File::chmod("{$staging}/{$this->binaryName()}", 0755);
 
             // A rename is atomic, so a PDF being rendered never sees half a binary.
-            File::ensureDirectoryExists($target);
+            static::ensureDirectory($target);
             File::move("{$staging}/{$this->binaryName()}", $this->installedBinary());
         } finally {
             File::deleteDirectory($staging);
+        }
+    }
+
+    /** Unlike File::ensureDirectoryExists(), it copes with another process creating it meanwhile. */
+    public static function ensureDirectory(string $path): void
+    {
+        for ($attempt = 1; ! is_dir($path); $attempt++) {
+            if (! @mkdir($path, 0755, true) && ! is_dir($path) && $attempt === 5) {
+                throw BloodPdfException::directoryNotCreated($path);
+            }
+
+            clearstatcache(true, $path);
         }
     }
 

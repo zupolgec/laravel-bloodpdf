@@ -14,13 +14,13 @@ class InstallCommand extends Command
 
     public function handle(Runtime $runtime): int
     {
-        if ($runtime->isInstalled() && ! $this->option('force')) {
-            $this->info("BloodPDF {$runtime->version()} is already installed.");
-
-            return self::SUCCESS;
-        }
-
         try {
+            if ($runtime->isInstalled() && ! $this->option('force')) {
+                $this->info("BloodPDF {$runtime->version()} is already installed.");
+
+                return self::SUCCESS;
+            }
+
             $runtime->install();
         } catch (BloodPdfException $exception) {
             $this->error($exception->getMessage());

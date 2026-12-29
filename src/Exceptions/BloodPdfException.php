@@ -26,6 +26,11 @@ class BloodPdfException extends RuntimeException
         return new self("Could not download [{$url}]: {$reason}.");
     }
 
+    public static function directoryNotCreated(string $path): self
+    {
+        return new self("Could not create the folder [{$path}]. Check that it is writable.");
+    }
+
     public static function wrongChecksum(string $file, string $expected, string $actual): self
     {
         return new self("The checksum of [{$file}] is wrong, nothing was installed. Expected {$expected}, got {$actual}.");

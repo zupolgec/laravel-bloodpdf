@@ -1,8 +1,10 @@
 <?php
 
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Spatie\LaravelPdf\Facades\Pdf;
+use Symfony\Component\Process\Process;
 use Zupolgec\BloodPdf\AssetInliner;
 use Zupolgec\BloodPdf\Exceptions\BloodPdfException;
 
@@ -107,3 +109,103 @@ it('copes with documents that already embed large images', function () {
 
     expect(inline($html))->toBe($html);
 });
+
+it('never embeds hidden files, however they are referenced', function (string $html) {
+    File::ensureDirectoryExists(public_path('.hidden'));
+    File::put(public_path('.hidden/site.css'), '.secret{}');
+    Log::spy();
+
+    try {
+        expect(inline($html))->not->toContain('.secret{}');
+    } finally {
+        File::deleteDirectory(public_path('.hidden'));
+    }
+
+    Log::shouldHaveReceived('warning')->once();
+})->with(['<link rel="stylesheet" href="/.hidden/site.css">', '<style>@import "/.hidden/site.css";</style>']);
+
+it('recognises private files on every platform', function (string $path, bool $public) {
+    expect(AssetInliner::isPublicAsset($path))->toBe($public);
+})->with([
+    ['/css/app.css', true], ['\\css\\app.css', true], ['/build/a.b.js', true],
+    ['/.env', false], ['\\.hidden\\site.css', false], ['/a/.git/config', false],
+    ['/index.php', false], ['\\index.PHP', false], ['/a.phar', false],
+]);
+
+it('stops circular imports', function () {
+    config(['bloodpdf.allowed_hosts' => ['cdn.test']]);
+    Http::fake(['cdn.test/a.css' => Http::response('@import "a.css";@import "a.css";@import "b.css";.a{}'), 'cdn.test/b.css' => Http::response('@import "a.css";.b{}')]);
+
+    $html = inline('<link rel="stylesheet" href="https://cdn.test/a.css">');
+
+    expect(substr_count($html, '.a{}'))->toBe(1)->and(substr_count($html, '.b{}'))->toBe(1);
+});
+
+it('limits what repeated assets add to the document', function () {
+    config(['bloodpdf.max_assets_size' => 0.1, 'bloodpdf.allowed_hosts' => ['cdn.test']]);
+    Http::fake(fn ($request) => Http::response(str_repeat('@import "'.(1 + (int) basename($request->url())).'.css";', 1000).'.a{}'));
+    Log::spy();
+
+    expect(strlen(inline('<link rel="stylesheet" href="https://cdn.test/1.css">')))->toBeLessThan(200_000);
+    Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message) => str_contains($message, 'max_assets_size'));
+});
+
+it('does not embed files over the size limit', function (string $src) {
+    config(['bloodpdf.max_assets_size' => 0.01, 'bloodpdf.allowed_hosts' => ['cdn.test']]);
+    $image = file_get_contents(public_path('img/dot.png')).str_repeat('x', 20_000);
+    Http::fake(['*' => Http::response($image)]);
+    File::put(public_path('big.png'), $image);
+    Log::spy();
+
+    try {
+        expect(inline("<img src=\"{$src}\">"))->not->toContain('base64');
+    } finally {
+        File::delete(public_path('big.png'));
+    }
+
+    Log::shouldHaveReceived('warning')->once();
+})->with(['/big.png', 'https://cdn.test/big.png']);
+
+it('stops a download as soon as it is too large', function () {
+    // A real server, because faked responses skip the transport.
+    $port = random_int(20000, 60000);
+    $router = tempnam(sys_get_temp_dir(), 'router');
+    file_put_contents($router, '<?php for ($i = 0; $i < 200; $i++) { echo str_repeat("x", 100000); flush(); usleep(20000); }');
+    $server = new Process([PHP_BINARY, '-S', "127.0.0.1:{$port}", $router]);
+    $server->start();
+    $server->waitUntil(fn ($type, $output) => str_contains($output, 'started'));
+    config(['bloodpdf.max_assets_size' => 0.2, 'bloodpdf.allowed_hosts' => ['127.0.0.1']]);
+    Log::spy();
+    $start = microtime(true);
+
+    try {
+        inline("<img src=\"http://127.0.0.1:{$port}/a.png\">");
+    } finally {
+        $server->stop(0);
+        unlink($router);
+    }
+
+    // The whole file takes at least four seconds.
+    expect(microtime(true) - $start)->toBeLessThan(3);
+    Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message) => str_contains($message, 'max_assets_size'));
+});
+
+it('is not confused by attributes that mention other attributes', function () {
+    config(['bloodpdf.strict' => true]);
+
+    expect(inline('<img alt="some src=foo text" data-src="/no.png" src=/img/dot.png>'))
+        ->toStartWith('<img alt="some src=foo text" data-src="/no.png" src="'.PIXEL);
+});
+
+it('embeds imports in every valid form', function (string $import) {
+    expect(inline("<style>{$import}</style>"))->toContain('.imported')->not->toContain('@import');
+})->with([
+    '@import"/css/more.css";', "@import '/css/more.css'", '@import url(/css/more.css);', '@import url( "/css/more.css" ) print;',
+    '@import url("/css/more.css?family=A:wght@400;700");', '@import url(/css/more.css?family=A:wght@400;700);',
+]);
+
+it('reports fonts that are only woff2, declared or not', function (string $src) {
+    config(['bloodpdf.strict' => true]);
+
+    expect(fn () => inline("<style>@font-face{font-family:X;src:{$src}}</style>"))->toThrow(BloodPdfException::class, 'WOFF2');
+})->with(['url(/f.woff2)', 'url("/f.woff2?v=1")', 'local("X"),url(/f.woff2) format("woff2")', 'url(/font) format(woff2)', 'url(data:font/woff2;base64,AA==)']);

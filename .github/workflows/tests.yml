@@ -25,6 +25,8 @@ jobs:
     name: PHP ${{ matrix.php }}, Laravel ${{ matrix.laravel }}, ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
