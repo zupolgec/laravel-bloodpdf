@@ -29,6 +29,13 @@ class AssetInliner
     /** Reads whole attributes in order, so a value that looks like an attribute is never taken for one. */
     protected const ATTRIBUTES = '~(?<=[\s"\'/])(?<name>[^\s"\'>/=]++)\s*=\s*(?<value>"[^"]*+"|\'[^\']*+\'|[^\s>"\']++)~';
 
+    protected const CSS_STRING = '"[^"\\\\\n]*+(?:\\\\.[^"\\\\\n]*+)*+"|\'[^\'\\\\\n]*+(?:\\\\.[^\'\\\\\n]*+)*+\'';
+
+    protected const CSS_COMMENT = '/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\z)';
+
+    /** Put before a CSS pattern, it keeps that pattern from matching inside strings. */
+    protected const NOT_IN_STRINGS = '(?:'.self::CSS_STRING.')(*SKIP)(*FAIL)|';
+
     protected const MAX_IMPORT_DEPTH = 5;
 
     /** Even tiny assets count this much, so their number is limited too. */
@@ -124,7 +131,10 @@ class AssetInliner
     /** @param array<string> $parents The stylesheets that led to this one, itself included. */
     protected function inlineCss(string $css, string $base, array $parents = []): string
     {
-        $css = $this->replace('~@import\s*(?<url>url\(\s*(?:"[^"]*+"|\'[^\']*+\'|[^"\')\s]++)\s*\)|"[^"]*+"|\'[^\']*+\')(?<media>[^;]*+)(?:;|\z)~i', function (array $match) use ($base, $parents): string {
+        // Comments go first, so they can't hide or imitate anything. Strings and unquoted URLs may contain "/*".
+        $css = $this->replace('~(?:'.static::CSS_STRING.'|url\(\s*+[^"\'\s)][^)]*+\))(*SKIP)(*FAIL)|'.static::CSS_COMMENT.'~is', fn () => ' ', $css);
+
+        $css = $this->replace('~'.static::NOT_IN_STRINGS.'@import\s*(?<url>url\(\s*(?:"[^"]*+"|\'[^\']*+\'|[^"\')\s]++)\s*\)|"[^"]*+"|\'[^\']*+\')(?<media>[^;]*+)(?:;|\z)~is', function (array $match) use ($base, $parents): string {
             $url = trim(preg_replace('~^url\(\s*|\s*\)$~i', '', $match['url']), '"\'');
             $imported = $this->stylesheet($url, $base, $parents);
             $media = trim($match['media']);
@@ -132,9 +142,9 @@ class AssetInliner
             return $imported !== null && $media !== '' ? "@media {$media} {{$imported}}" : (string) $imported;
         }, $css);
 
-        $css = $this->replace('~@font-face\s*\{[^}]*+\}~i', fn (array $match) => $this->withoutWoff2($match[0]), $css);
+        $css = $this->replace('~'.static::NOT_IN_STRINGS.'@font-face\s*\{[^}]*+\}~is', fn (array $match) => $this->withoutWoff2($match[0]), $css);
 
-        return $this->replace('~url\(\s*(?:"(?<double>[^"]*+)"|\'(?<single>[^\']*+)\'|(?<bare>[^"\')\s]++))\s*\)~i', function (array $match) use ($base): string {
+        return $this->replace('~'.static::NOT_IN_STRINGS.'url\(\s*(?:"(?<double>[^"]*+)"|\'(?<single>[^\']*+)\'|(?<bare>[^"\')\s]++))\s*\)~is', function (array $match) use ($base): string {
             $url = ($match['bare'] ?? '') ?: (($match['single'] ?? '') ?: ($match['double'] ?? ''));
 
             if ($url === '' || preg_match('~^(?:data:|#)|\.woff2(?:$|[?#])~i', $url)) {
@@ -231,17 +241,14 @@ class AssetInliner
 
             if ($path !== null && filesize($path) > $this->limit() - $this->embedded) {
                 return $this->overLimit($url);
-            } elseif ($path !== null) {
-                $this->contents[$url] = file_get_contents($path) ?: null;
-            } elseif ($this->isAllowed($url)) {
+            } elseif ($path === null && $this->isAllowed($url)) {
                 $this->download([$url]);
             } else {
-                $this->contents[$url] = null;
-                $this->failures[$url] = 'it is not in the public folder and its host is not in bloodpdf.allowed_hosts';
-            }
+                $this->contents[$url] = $path === null ? null : (file_get_contents($path) ?: null);
 
-            if ($this->contents[$url] === null) {
-                $this->report($url, $this->failures[$url] ?? 'the file is empty');
+                if ($this->contents[$url] === null) {
+                    $this->report($url, $path === null ? 'it is not in the public folder and its host is not in bloodpdf.allowed_hosts' : 'the file is empty');
+                }
             }
         }
 

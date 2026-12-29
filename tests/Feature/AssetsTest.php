@@ -107,7 +107,8 @@ it('embeds only font formats the engine can read', function () {
 it('copes with documents that already embed large images', function () {
     $html = '<style>a{}'.str_repeat('/* x */', 300000).'</style><img src="data:image/png;base64,'.str_repeat('A', 8_000_000).'"><p>end</p>';
 
-    expect(inline($html))->toBe($html);
+    // Not toBe(): on failure it would print megabytes of difference.
+    expect(inline($html) === str_replace(str_repeat('/* x */', 300000), str_repeat(' ', 300000), $html))->toBeTrue();
 });
 
 it('never embeds hidden files, however they are referenced', function (string $html) {
@@ -172,13 +173,13 @@ it('stops a download as soon as it is too large', function () {
     $router = tempnam(sys_get_temp_dir(), 'router');
     file_put_contents($router, '<?php for ($i = 0; $i < 200; $i++) { echo str_repeat("x", 100000); flush(); usleep(20000); }');
     $server = new Process([PHP_BINARY, '-S', "127.0.0.1:{$port}", $router]);
-    $server->start();
-    $server->waitUntil(fn ($type, $output) => str_contains($output, 'started'));
     config(['bloodpdf.max_assets_size' => 0.2, 'bloodpdf.allowed_hosts' => ['127.0.0.1']]);
     Log::spy();
-    $start = microtime(true);
 
     try {
+        $server->start();
+        $server->waitUntil(fn ($type, $output) => str_contains($output, 'started'));
+        $start = microtime(true);
         inline("<img src=\"http://127.0.0.1:{$port}/a.png\">");
     } finally {
         $server->stop(0);
@@ -209,3 +210,37 @@ it('reports fonts that are only woff2, declared or not', function (string $src) 
 
     expect(fn () => inline("<style>@font-face{font-family:X;src:{$src}}</style>"))->toThrow(BloodPdfException::class, 'WOFF2');
 })->with(['url(/f.woff2)', 'url("/f.woff2?v=1")', 'local("X"),url(/f.woff2) format("woff2")', 'url(/font) format(woff2)', 'url(data:font/woff2;base64,AA==)']);
+
+it('ignores css directives inside strings and urls', function (string $css) {
+    config(['bloodpdf.strict' => true]);
+
+    expect(inline("<style>{$css}</style>"))->toBe("<style>{$css}</style>");
+})->with([
+    'a::before{content:\'@import"/missing.css"\'}',
+    'a::before{content:"url(/missing.png) \\" @import \'/missing.css\';"}',
+    'a::before{content:"/* not a comment */"}',
+    'a{background:url(data:image/png;base64,AA/*AA)}b{content:"*/"}',
+]);
+
+it('ignores css directives inside comments', function () {
+    config(['bloodpdf.strict' => true]);
+
+    expect(inline('<style>/* @import "/missing.css"; url(/missing.png) */a{}</style>'))->toContain('a{}')
+        ->and(inline('<style>@import/**/"/css/more.css";</style>'))->toContain('.imported');
+});
+
+it('does not take a commented source for an alternative to woff2', function () {
+    config(['bloodpdf.strict' => true]);
+
+    expect(fn () => inline('<style>@font-face{font-family:X;src:url(/f.woff2) /* url(/img/dot.png) */}</style>'))->toThrow(BloodPdfException::class, 'WOFF2');
+});
+
+it('reports each problem once, even with many remote assets', function (string $body, int $status, int $warnings) {
+    config(['bloodpdf.max_assets_size' => 1 / 1024, 'bloodpdf.allowed_hosts' => ['cdn.test']]);
+    Http::fake(['*' => Http::response($body, $status)]);
+    Log::spy();
+
+    inline('<style>@import "https://cdn.test/1.css";@import "https://cdn.test/2.css";@import "https://cdn.test/3.css";</style>');
+
+    Log::shouldHaveReceived('warning')->times($warnings);
+})->with([[str_repeat('a', 5000), 200, 1], ['', 404, 2]]);
