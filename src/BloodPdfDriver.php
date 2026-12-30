@@ -11,19 +11,19 @@ use Zupolgec\BloodPdf\Exceptions\BloodPdfException;
 
 class BloodPdfDriver implements PdfDriver
 {
-    /** Portrait sizes as CSS lengths, except ledger, which is landscape by definition. */
+    /** Portrait sizes, except ledger, which is landscape by definition. */
     protected const FORMATS = [
-        'letter' => ['8.5in', '11in'],
-        'legal' => ['8.5in', '14in'],
-        'tabloid' => ['11in', '17in'],
-        'ledger' => ['17in', '11in'],
-        'a0' => ['841mm', '1189mm'],
-        'a1' => ['594mm', '841mm'],
-        'a2' => ['420mm', '594mm'],
-        'a3' => ['297mm', '420mm'],
-        'a4' => ['210mm', '297mm'],
-        'a5' => ['148mm', '210mm'],
-        'a6' => ['105mm', '148mm'],
+        'letter' => [8.5, 11, 'in'],
+        'legal' => [8.5, 14, 'in'],
+        'tabloid' => [11, 17, 'in'],
+        'ledger' => [17, 11, 'in'],
+        'a0' => [841, 1189, 'mm'],
+        'a1' => [594, 841, 'mm'],
+        'a2' => [420, 594, 'mm'],
+        'a3' => [297, 420, 'mm'],
+        'a4' => [210, 297, 'mm'],
+        'a5' => [148, 210, 'mm'],
+        'a6' => [105, 148, 'mm'],
     ];
 
     public function __construct(protected Runtime $runtime) {}
@@ -39,6 +39,13 @@ class BloodPdfDriver implements PdfDriver
 
         if ($options->scale !== null) {
             array_push($command, '--scale', (string) $options->scale);
+        }
+
+        if ($margins = $options->margins) {
+            array_push($command, '--margin', implode(',', array_map(
+                fn (string $side) => $margins[$side].$margins['unit'],
+                ['top', 'right', 'bottom', 'left'],
+            )));
         }
 
         if ($options->tagged) {
@@ -98,39 +105,49 @@ class BloodPdfDriver implements PdfDriver
     }
 
     /**
-     * Size and margins go through an @page rule because the command line only
-     * knows a few formats. Without options, the rules of the document apply.
+     * The size goes through an @page rule because the command line only knows a
+     * few formats, and Chrome rounds the paper up to whole points. Without a
+     * size, the one of the document applies.
+     *
+     * @see https://github.com/ilyasakin/bloodpdf/issues/99
+     * @see https://github.com/ilyasakin/bloodpdf/issues/100
      */
     protected function pageCss(PdfOptions $options): ?string
     {
-        $rules = [];
-
-        if ($size = $this->pageSize($options)) {
-            $rules[] = 'size: '.implode(' ', $size);
+        if (! $size = $this->pageSize($options)) {
+            return null;
         }
 
-        if ($margins = $options->margins) {
-            $rules[] = 'margin: '.implode(' ', array_map(
-                fn (string $side) => $margins[$side].$margins['unit'],
-                ['top', 'right', 'bottom', 'left'],
-            ));
-        }
-
-        return $rules === [] ? null : '@page { '.implode('; ', $rules).' }';
+        return '@page { size: '.implode(' ', array_map(fn (float $side) => ceil($side).'pt', $size)).' }';
     }
 
-    /** @return array{string, string}|null */
+    protected function points(float $value, string $unit): float
+    {
+        $points = $value * match ($unit) {
+            'px' => 72 / 96,
+            'in' => 72,
+            'cm' => 72 / 2.54,
+            'mm' => 72 / 25.4,
+            'pt' => 1,
+            default => throw BloodPdfException::unsupportedOption("the [{$unit}] unit"),
+        };
+
+        return round($points, 6);
+    }
+
+    /** @return array{float, float}|null */
     protected function pageSize(PdfOptions $options): ?array
     {
         if ($options->paperSize) {
             ['width' => $width, 'height' => $height, 'unit' => $unit] = $options->paperSize;
-            $size = [$width.$unit, $height.$unit];
         } elseif ($options->format || $options->orientation) {
             $format = strtolower($options->format ?? 'a4');
-            $size = static::FORMATS[$format] ?? throw BloodPdfException::unsupportedOption("the [{$format}] format");
+            [$width, $height, $unit] = static::FORMATS[$format] ?? throw BloodPdfException::unsupportedOption("the [{$format}] format");
         } else {
             return null;
         }
+
+        $size = [$this->points($width, $unit), $this->points($height, $unit)];
 
         return strtolower((string) $options->orientation) === 'landscape' ? array_reverse($size) : $size;
     }

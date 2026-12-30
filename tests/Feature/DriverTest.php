@@ -39,8 +39,9 @@ it('sets the page size', function (Closure $configure, string $size) {
     expect(round($match[1]).'x'.round($match[2]))->toBe($size);
 })->with([
     'default' => [fn ($pdf) => $pdf, '595x842'],
-    'landscape' => [fn ($pdf) => $pdf->landscape(), '842x595'],
-    'a4 landscape' => [fn ($pdf) => $pdf->format('a4')->landscape(), '842x595'],
+    'landscape' => [fn ($pdf) => $pdf->landscape(), '842x596'],
+    'a4 landscape' => [fn ($pdf) => $pdf->format('a4')->landscape(), '842x596'],
+    'a4' => [fn ($pdf) => $pdf->format('a4'), '596x842'],
     'a6' => [fn ($pdf) => $pdf->format('a6'), '298x420'],
     'tabloid' => [fn ($pdf) => $pdf->format('Tabloid'), '792x1224'],
     'ledger' => [fn ($pdf) => $pdf->format('ledger'), '1224x792'],
@@ -54,11 +55,22 @@ it('keeps the page rules of the document when no option is set', function () {
     expect($info)->toMatch('/Page size:\s+283\.\d+ x 141\.\d+/');
 });
 
-it('applies margins over the ones in the document', function () {
-    $pdf = content(Pdf::html('<style>@page { margin: 0 } body, p { margin: 0 }</style><p>Hi</p>')->margins(1, 1, 1, 2, 'in'));
+it('applies margins, unless the document sets its own like in Chrome', function (string $css, string $position) {
+    $pdf = content(Pdf::html("<style>{$css} body, p { margin: 0 }</style><p>Hi</p>")->margins(1, 1, 1, 2, 'in'));
 
-    expect($this->poppler($pdf, 'pdftotext', '-bbox', '{pdf}', '-'))->toMatch('/xMin="14[34]\.\d+" yMin="7\d\.\d+"/');
-});
+    expect($this->poppler($pdf, 'pdftotext', '-bbox', '{pdf}', '-'))->toMatch($position);
+})->with([
+    ['', '/xMin="14[34]\.\d+" yMin="7\d\.\d+"/'],
+    ['@page { margin: 3in }', '/xMin="21[56]\.\d+" yMin="21\d\.\d+"/'],
+]);
+
+it('truncates margins to whole points like Chrome', function (float $centimeters, float $left) {
+    $pdf = content(Pdf::html('<style>body, p { margin: 0 }</style><p>Hi</p>')->margins($centimeters, $centimeters, $centimeters, $centimeters, 'cm'));
+
+    preg_match('/<word xMin="([\d.]+)"/', $this->poppler($pdf, 'pdftotext', '-bbox', '{pdf}', '-'), $match);
+
+    expect((float) $match[1])->toEqualWithDelta($left, 0.01);
+})->with([[1, 27.75], [1.5, 42], [2, 56.25], [2.54, 72]]);
 
 it('prints header and footer with page numbers', function () {
     $pdf = content(Pdf::html('<p>One</p><p style="break-before: page">Two</p>')
