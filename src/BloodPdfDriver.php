@@ -37,6 +37,14 @@ class BloodPdfDriver implements PdfDriver
         $directory = sys_get_temp_dir().'/laravel-bloodpdf-'.bin2hex(random_bytes(8));
         $command = [$binary, '--stdin', '-o', '-'];
 
+        if ($options->scale !== null) {
+            array_push($command, '--scale', (string) $options->scale);
+        }
+
+        if ($options->tagged) {
+            $command[] = '--tagged';
+        }
+
         File::makeDirectory($directory, 0700);
 
         try {
@@ -81,9 +89,7 @@ class BloodPdfDriver implements PdfDriver
     protected function ensureSupported(PdfOptions $options): void
     {
         $unsupported = array_keys(array_filter([
-            'scale' => $options->scale !== null && $options->scale !== 1.0,
             'page ranges' => $options->pageRanges !== null,
-            'tagged PDFs' => $options->tagged,
         ]));
 
         if ($unsupported !== []) {

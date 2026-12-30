@@ -79,10 +79,50 @@ it('handles documents larger than a pipe buffer', function () {
 it('refuses options the engine cannot honour', function (Closure $configure, string $option) {
     expect(fn () => content($configure(Pdf::html('<p>Hi</p>'))))->toThrow(BloodPdfException::class, $option);
 })->with([
-    [fn ($pdf) => $pdf->scale(0.9), 'scale'],
     [fn ($pdf) => $pdf->pageRanges('1-2'), 'page ranges'],
-    [fn ($pdf) => $pdf->tagged(), 'tagged'],
 ]);
+
+it('scales the content but not the page and its margins', function () {
+    $html = '<style>body { margin: 0 } div { width: 200pt; height: 100pt } span { font-size: 100pt; line-height: 1 }</style><div><span>H</span></div>';
+    $word = function ($builder): array {
+        $pdf = content($builder->paperSize(400, 400, 'pt')->margins(50, 50, 50, 50, 'pt'));
+        preg_match('/<page width="([\d.]+)".*?<word xMin="([\d.]+)" yMin="[-\d.]+" xMax="([\d.]+)"/s', $this->poppler($pdf, 'pdftotext', '-bbox', '{pdf}', '-'), $match);
+
+        return ['page' => (float) $match[1], 'left' => (float) $match[2], 'width' => $match[3] - $match[2]];
+    };
+
+    $normal = $word(Pdf::html($html));
+    $scaled = $word(Pdf::html($html)->scale(0.5));
+
+    expect($scaled['page'])->toBe($normal['page'])
+        ->and($scaled['left'])->toEqualWithDelta($normal['left'], 0.5)
+        ->and($scaled['width'])->toEqualWithDelta($normal['width'] / 2, 0.5);
+});
+
+it('reports a scale the engine refuses', function () {
+    expect(fn () => content(Pdf::html('<p>Hi</p>')->scale(5)))->toThrow(BloodPdfException::class);
+});
+
+it('adds the structure tags', function () {
+    expect($this->poppler(content(Pdf::html('<p>Hi</p>')), 'pdfinfo', '{pdf}'))->toMatch('/Tagged:\s+no/')
+        ->and($this->poppler(content(Pdf::html('<p>Hi</p>')->tagged()), 'pdfinfo', '{pdf}'))->toMatch('/Tagged:\s+yes/');
+});
+
+// The daily update relies on the tests below: both broke in BloodPDF 1.5.0.
+it('prints positioned content in headers and footers', function () {
+    $pdf = content(Pdf::html('<p>Body</p>')
+        ->headerHtml('<div style="position: absolute; top: 5mm; right: 1cm">Top</div>')
+        ->footerHtml('<div style="position: absolute; bottom: 5mm; left: 1cm">Bottom</div>')
+        ->margins(20, 20, 20, 20));
+
+    expect($this->poppler($pdf, 'pdftotext', '{pdf}', '-'))->toContain('Top')->toContain('Bottom');
+});
+
+it('starts a new page at a table row that asks for it', function () {
+    $pdf = content(Pdf::html('<table><tbody><tr><td>One</td></tr></tbody><tbody><tr style="break-before: page"></tr><tr><td>Two</td></tr></tbody></table>'));
+
+    expect($this->poppler($pdf, 'pdfinfo', '{pdf}'))->toMatch('/Pages:\s+2/');
+});
 
 it('leaves no temporary files behind', function () {
     $before = glob(sys_get_temp_dir().'/laravel-bloodpdf-*');

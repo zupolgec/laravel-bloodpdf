@@ -58,7 +58,7 @@ Fonts must be available as WOFF, TTF or OTF. BloodPDF can't decode WOFF2 on its 
 ## What it can't do
 
 - **JavaScript** doesn't run. Draw charts as SVG in Blade.
-- **`scale()`, `pageRanges()` and `tagged()`** throw an exception, because the engine has no such options.
+- **`pageRanges()`** throws an exception, because the engine has no such option.
 - **`waitUntilReady()`** and `withBrowsershot()` only apply to browser drivers.
 
 BloodPDF supports a large part of CSS but it isn't a browser. Compare your documents before you switch. You can choose the driver for each PDF, so you can move one template at a time.
