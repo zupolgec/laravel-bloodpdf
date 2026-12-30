@@ -38,7 +38,7 @@ it('sets the page size', function (Closure $configure, string $size) {
 
     expect(round($match[1]).'x'.round($match[2]))->toBe($size);
 })->with([
-    'default' => [fn ($pdf) => $pdf, '595x842'],
+    'default' => [fn ($pdf) => $pdf, '596x842'],
     'landscape' => [fn ($pdf) => $pdf->landscape(), '842x596'],
     'a4 landscape' => [fn ($pdf) => $pdf->format('a4')->landscape(), '842x596'],
     'a4' => [fn ($pdf) => $pdf->format('a4'), '596x842'],
@@ -47,12 +47,31 @@ it('sets the page size', function (Closure $configure, string $size) {
     'ledger' => [fn ($pdf) => $pdf->format('ledger'), '1224x792'],
     'custom' => [fn ($pdf) => $pdf->paperSize(4, 2, 'in'), '288x144'],
     'custom landscape' => [fn ($pdf) => $pdf->paperSize(2, 4, 'in')->landscape(), '288x144'],
+    'landscape turns a wide paper upright' => [fn ($pdf) => $pdf->paperSize(4, 2, 'in')->landscape(), '144x288'],
+    'pixels' => [fn ($pdf) => $pdf->paperSize(400, 300, 'px'), '300x225'],
+    'millimeters' => [fn ($pdf) => $pdf->paperSize(57.5, 120.25), '163x341'],
 ]);
+
+it('prefers the chosen size to the one of the document, but keeps its orientation like Chrome', function (string $size, string $expected) {
+    $info = $this->poppler(content(Pdf::html("<style>@page { size: {$size} }</style><p>Hi</p>")->format('a5')), 'pdfinfo', '{pdf}');
+
+    expect($info)->toMatch("/Page size:\s+{$expected} /");
+})->with([['50mm 100mm', '420 x 595\.92'], ['100mm 50mm', '595\.92 x 420']]);
+
+it('fits as much as Chrome on a landscape page', function (float $height, int $pages) {
+    $html = "<!DOCTYPE html><style>body, p { margin: 0 } div { height: {$height}px } p { height: 10px; break-inside: avoid }</style><div></div><p></p>";
+
+    expect($this->poppler(content(Pdf::html($html)->format('a4')->landscape()->margins(0, 0, 0, 0)), 'pdfinfo', '{pdf}'))->toMatch("/Pages:\s+{$pages}\n/");
+})->with([[784.9, 1], [785.9, 2]]);
+
+it('reports a format the engine does not know', function () {
+    expect(fn () => content(Pdf::html('<p>Hi</p>')->format('b5')))->toThrow(BloodPdfException::class, 'b5');
+});
 
 it('keeps the page rules of the document when no option is set', function () {
     $info = $this->poppler(content(Pdf::html('<style>@page { size: 100mm 50mm }</style><p>Hi</p>')), 'pdfinfo', '{pdf}');
 
-    expect($info)->toMatch('/Page size:\s+283\.\d+ x 141\.\d+/');
+    expect($info)->toMatch('/Page size:\s+282\.96 x 142\.08/');
 });
 
 it('applies margins, unless the document sets its own like in Chrome', function (string $css, string $position) {
