@@ -1,21 +1,21 @@
 {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "assets": {
         "darwin-arm64": {
-            "file": "bloodpdf-v1.4.0-darwin-arm64.tar.gz",
-            "sha256": "8b231d0de5d66f679cf4e6b86a39a5780c026756d6bb814edf952a36c4ef58ed"
+            "file": "bloodpdf-v1.5.0-darwin-arm64.tar.gz",
+            "sha256": "ab7e0b6e3a020cddbbf8caeb80f0b895f145f59a9a412479703ecdf3d37c4bcc"
         },
         "linux-arm64": {
-            "file": "bloodpdf-v1.4.0-linux-arm64.tar.gz",
-            "sha256": "cc82b7a85e04c0269fb0fe8029cb39768cdd86dd84ca0e3d3eaa3324e36717b4"
+            "file": "bloodpdf-v1.5.0-linux-arm64.tar.gz",
+            "sha256": "cc445ccd009b5d965f1f234639d41e781da3cf137c0c6675c95f7a77d9784c0b"
         },
         "linux-x86_64": {
-            "file": "bloodpdf-v1.4.0-linux-x86_64.tar.gz",
-            "sha256": "eda3ef2bf6a317f672da05a1ca63804d3fc828e469fc12547253e660a2c6bd81"
+            "file": "bloodpdf-v1.5.0-linux-x86_64.tar.gz",
+            "sha256": "d45f825bab9bac3749e91359c2cd13558420c6a027b0623f2488ef3d2c2196c5"
         },
         "windows-x86_64": {
-            "file": "bloodpdf-v1.4.0-windows-x86_64.zip",
-            "sha256": "f2593fafb92d7589af1c12df61e2230e321425f36c7cfb84ab7eecc33b08d541"
+            "file": "bloodpdf-v1.5.0-windows-x86_64.zip",
+            "sha256": "d37f9b2f9d9187d0c065eb7c9a6329ec308aab3d6cc29ce4f6c3d9456296da1e"
         }
     }
 }
